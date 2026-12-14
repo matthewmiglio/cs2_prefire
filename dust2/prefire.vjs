@@ -1,79 +1,223 @@
-// Dust 2 "outside long -> A" prefire trainer.
-// Spots: OpenPrefirePrac maps/de_dust2/a_long.txt (github.com/lengran/OpenPrefirePrac)
-import { Instance } from "cs_script/point_script";
+// Dust 2 prefire trainer with a shootable settings menu at T spawn.
+import { Instance, Console, Entities } from "cs_script/point_script";
 
-const BOTS = 5;
-const START = [211, -297, 15, 54]; // x, y, z, yaw
-const PARK = [-2073, 2927, 33, -86]; // B site: killed bots wait here until the next run
-const SPOTS = [
-  [646, 1181, 1, -91],
-  [539, 696, 0, -73],
-  [539, 342, 0, 5],
-  [789, 1071, -1, -113],
-  [974, 1196, 35, -126],
-  [1362, 1298, -11, -142],
-  [1593, 1213, 0, -154],
-  [534, 1157, 1, -73],
-  [516, 808, 1, -6],
-  [1708, 1011, -2, -168],
-  [1379, 703, -37, 169],
-  [1769, 310, 57, 151],
-  [1287, 340, 31, 132],
-  [916, 1196, 35, -95],
-  [968, 215, 11, 89],
-  [1292, 429, -127, 91],
-  [1572, 201, -182, 119],
-  [1739, 1882, 1, -126],
-  [1252, 2048, 0, -89],
-  [1170, 2564, 95, -81],
-  [1052, 2587, 95, -69],
-  [984, 2463, 95, -58],
-  [953, 2380, 0, -50],
-  [1788, 1812, 1, -175],
-  [651, 2537, 94, -40],
-  [564, 2380, 67, -31],
-  [199, 2405, -122, -20],
-  [-328, 2233, -125, -4],
-  [395, 2050, 95, 1],
-  [-321, 2077, -129, -1],
-  [1051, 3060, 129, -59],
-  [502, 2716, 94, -8],
-  [988, 2501, 95, 14],
-  [306, 1921, 96, 41],
+// Positions are [x, y, z, yaw]. `park` is out of sight of the route: killed and spare bots wait there.
+const A_SITE = [1051, 3060, 129, -59];
+const B_SITE = [-2073, 2927, 33, -86];
+const ROUTES = [
+  {
+    name: "LONG > A",
+    start: [211, -297, 15, 54],
+    park: B_SITE,
+    spots: [
+      [646, 1181, 1, -91], [539, 696, 0, -73], [539, 342, 0, 5], [789, 1071, -1, -113],
+      [974, 1196, 35, -126], [1362, 1298, -11, -142], [1593, 1213, 0, -154], [534, 1157, 1, -73],
+      [516, 808, 1, -6], [1708, 1011, -2, -168], [1379, 703, -37, 169], [1769, 310, 57, 151],
+      [1287, 340, 31, 132], [916, 1196, 35, -95], [968, 215, 11, 89], [1292, 429, -127, 91],
+      [1572, 201, -182, 119], [1739, 1882, 1, -126], [1252, 2048, 0, -89], [1170, 2564, 95, -81],
+      [1052, 2587, 95, -69], [984, 2463, 95, -58], [953, 2380, 0, -50], [1788, 1812, 1, -175],
+      [651, 2537, 94, -40], [564, 2380, 67, -31], [199, 2405, -122, -20], [-328, 2233, -125, -4],
+      [395, 2050, 95, 1], [-321, 2077, -129, -1], [1051, 3060, 129, -59], [502, 2716, 94, -8],
+      [988, 2501, 95, 14], [306, 1921, 96, 41],
+    ],
+  },
+  {
+    name: "CAT > A",
+    start: null, // T spawn
+    park: B_SITE,
+    spots: [
+      [-634, 2550, -83, -76], [-556, 1518, -111, -69], [-113, 1582, 1, -94], [-616, 2153, -121, -71],
+      [310, 1567, 2, -149], [410, 1367, -1, -177], [-874, 1390, -112, -2], [429, 1749, 3, -127],
+      [490, 1823, 96, -128], [519, 2068, 126, -115], [719, 2764, 169, -110], [273, 1633, 6, -96],
+      [278, 2764, 137, -77], [564, 2380, 67, -113], [739, 2380, 25, -126], [1138, 2934, 127, -127],
+      [1117, 2597, 95, -138], [1005, 2380, 20, -147], [1478, 2580, 62, -152], [1376, 2332, 9, -163],
+      [1270, 2014, 0, 174], [1127, 2528, 94, -167], [1788, 1812, 1, 158], [1387, 2564, 62, 178],
+      [1625, 1710, -1, 139], [1058, 3024, 129, -95], [1594, 1514, -1, 124], [1681, 628, 55, 107],
+    ],
+  },
+  {
+    name: "TUNNELS > B",
+    start: [-1971, 351, 22, 61],
+    park: A_SITE,
+    spots: [
+      [-1682, 1387, 41, -92], [-1794, 1333, 37, -74], [-1388, 1262, 34, -131], [-1968, 1449, 29, -58],
+      [-2169, 1264, 39, -33], [-1838, 982, 39, -2], [-1146, 1153, -40, -169], [-2169, 1042, 39, 2],
+      [-2063, 1880, -1, -76], [-2073, 2927, 33, -86], [-1926, 1916, -1, -91], [-1580, 2838, 9, -109],
+      [-1390, 2780, 14, -120], [-1319, 2684, 129, -126], [-1366, 2566, 3, -127], [-2158, 1814, 2, -4],
+      [-618, 2550, -84, -155], [-1818, 1814, 131, -175], [-1590, 1699, 60, 139], [-899, 2335, -75, -162],
+      [-1546, 2799, 7, -131], [-2183, 2098, 3, -22], [-1708, 1620, 2, 90], [-1261, 2682, 122, -166],
+    ],
+  },
 ];
+const GUNS = [
+  ["AK-47", "weapon_ak47"], ["M4A4", "weapon_m4a1"], ["M4A1-S", "weapon_m4a1_silencer"], ["AWP", "weapon_awp"],
+  ["SCOUT", "weapon_ssg08"], ["GALIL", "weapon_galilar"], ["FAMAS", "weapon_famas"], ["MP9", "weapon_mp9"],
+  ["DEAGLE", "weapon_deagle"], ["USP-S", "weapon_usp_silencer"], ["GLOCK", "weapon_glock"],
+];
+const MAX_BOTS = 10;
 
+// ===== State =====
+let route = 0, botCount = 5, botsShoot = true, gun = 0;
+let running = false; // false = at the menu
+let resetAt = 0; // when to (re)start the run or go back to the menu
+let pending = null; // menu action, run on the next tick rather than inside the gunshot event
+let nextClick = 0;
+let spawn = null; // T spawn, [x, y, z, yaw]
+let labels = [];
 const posts = new Map(); // bot slot -> its corner this run
-let resetAt = 0;
 
-const pawns = () => Instance.FindEntitiesByClass("player").filter((p) => p.IsAlive() && p.GetPlayerController());
+const now = () => Instance.GetGameTime();
+const pawns = () => Instance.GetAllPlayerControllers().map((c) => c.GetPlayerPawn()).filter((p) => p?.IsAlive() && p.GetPlayerController());
 const slot = (p) => p.GetPlayerController().GetPlayerSlot();
 const isBot = (p) => p.GetPlayerController().IsBot();
+const human = () => pawns().find((p) => !isBot(p));
 const put = (p, [x, y, z, yaw]) =>
   p.Teleport({ position: { x, y, z: z + 2 }, angles: { pitch: 0, yaw, roll: 0 }, velocity: { x: 0, y: 0, z: 0 } });
+const forward = (yaw, pitch = 0) => {
+  const y = (yaw * Math.PI) / 180, p = (pitch * Math.PI) / 180;
+  return { x: Math.cos(p) * Math.cos(y), y: Math.cos(p) * Math.sin(y), z: -Math.sin(p) };
+};
+const cycle = (i, step, n) => (i + step + n) % n;
 
-function newRun() {
-  const bots = pawns().filter(isBot);
-  const me = pawns().find((p) => !isBot(p));
-  if (!me || bots.length < BOTS) return; // still respawning, retried next tick
+function applySettings() {
+  Console.ServerCommand(`bot_quota ${botCount}`);
+  Console.ServerCommand(`bot_dont_shoot ${botsShoot ? 0 : 1}`);
+}
+
+function equip(p) {
+  p.DestroyWeapons();
+  p.GiveNamedItem("weapon_knife");
+  if (gun < 8) p.GiveNamedItem("weapon_usp_silencer"); // a rifle, sniper or SMG comes with a sidearm
+  p.GiveNamedItem(GUNS[gun][1], true);
+  p.SetHealth(100);
+  p.SetArmor(100);
+  p.SetHasHelmet(true);
+}
+
+// ===== Menu: shoot the left half of a row for the previous value, the right half for the next =====
+const DISTANCE = 130, ROW = 14, HALF_WIDTH = 80;
+const ROWS = [
+  { text: () => "DUST 2 PREFIRE", color: "150 0 0 255" },
+  { text: () => `<  ROUTE: ${ROUTES[route].name}  >`, hit: (s) => (route = cycle(route, s, ROUTES.length)) },
+  { text: () => `<  BOTS: ${botCount}  >`, hit: (s) => (botCount = cycle(botCount - 1, s, MAX_BOTS) + 1) },
+  { text: () => `<  BOTS SHOOT: ${botsShoot ? "YES" : "NO"}  >`, hit: () => (botsShoot = !botsShoot) },
+  { text: () => `<  GUN: ${GUNS[gun][0]}  >`, hit: (s) => (gun = cycle(gun, s, GUNS.length)) },
+  { text: () => "[ START ]", color: "0 100 0 255", hit: () => (running = true) },
+];
+const rowHeight = (i) => ((ROWS.length - 1) / 2 - i) * ROW; // relative to the panel's middle
+
+// Of the T spawn points, use the one with the most open space in front of it.
+function findSpawn(me) {
+  let best = null, bestClear = -1;
+  for (const e of Entities.FindByClass("info_player_terrorist")) {
+    const o = e.GetAbsOrigin(), yaw = e.GetAbsAngles().yaw, f = forward(yaw);
+    if (o.y > -300) continue; // Dust 2's T spawn is at the south end; skip spawns other modes put elsewhere
+    const eye = { x: o.x, y: o.y, z: o.z + 64 };
+    const clear = Instance.TraceLine({ start: eye, end: { x: o.x + f.x * 400, y: o.y + f.y * 400, z: eye.z }, ignorePlayers: true }).fraction;
+    if (clear > bestClear) [best, bestClear] = [[o.x, o.y, o.z, yaw], clear];
+  }
+  if (best) return best;
+  Console.Log("[prefire] no T spawn found, putting the menu where you stand");
+  const o = me.GetAbsOrigin();
+  return [o.x, o.y, o.z, me.GetEyeAngles().yaw];
+}
+
+function panelCentre() {
+  const f = forward(spawn[3]);
+  return { x: spawn[0] + f.x * DISTANCE, y: spawn[1] + f.y * DISTANCE, z: spawn[2] + 70 };
+}
+
+function drawMenu() {
+  if (labels.length && labels.every((l) => l.IsValid())) {
+    labels.forEach((l, i) => l.FireInput({ input: "SetMessage", value: ROWS[i].text() }));
+    return;
+  }
+  for (const l of labels) if (l.IsValid()) l.Remove();
+  const c = panelCentre();
+  labels = Entities.Spawn(ROWS.map((r, i) => ({
+    classname: "point_worldtext",
+    origin: { x: c.x, y: c.y, z: c.z + rowHeight(i) },
+    angles: { pitch: 0, yaw: spawn[3] - 90, roll: 90 },
+    message: r.text(),
+    enabled: true, fullbright: true, color: r.color ?? "0 0 0 255",
+    font_size: 100, world_units_per_pixel: 0.1,
+    justify_horizontal: 1, justify_vertical: 1,
+  })));
+}
+
+// Which row is the player aiming at, and which half? Pure geometry, the text itself can't be hit.
+function aimedRow(p) {
+  const e = p.GetEyePosition(), a = p.GetEyeAngles(), d = forward(a.yaw, a.pitch);
+  const n = forward(spawn[3]), right = forward(spawn[3] - 90), c = panelCentre();
+  const facing = d.x * n.x + d.y * n.y;
+  const t = ((c.x - e.x) * n.x + (c.y - e.y) * n.y) / facing;
+  if (facing <= 0 || t <= 0 || t > 400) return null;
+  const across = (e.x + d.x * t - c.x) * right.x + (e.y + d.y * t - c.y) * right.y;
+  const up = e.z + d.z * t - c.z;
+  const i = ROWS.findIndex((r, i) => r.hit && Math.abs(up - rowHeight(i)) < ROW / 2);
+  return i < 0 || Math.abs(across) > HALF_WIDTH ? null : { row: ROWS[i], side: across < 0 ? -1 : 1 };
+}
+
+Instance.OnGunFire(({ weapon }) => {
+  const p = weapon.GetOwner();
+  if (!spawn || !p?.GetPlayerController() || isBot(p) || now() < nextClick) return;
+  const aimed = aimedRow(p);
+  if (!aimed) return;
+  nextClick = now() + 0.25; // one change per shot, even when spraying
+  pending = () => {
+    aimed.row.hit(aimed.side);
+    applySettings();
+    drawMenu();
+    if (running) resetAt = now();
+    else equip(p);
+  };
+});
+
+// ===== Runs =====
+function toMenu() {
+  const me = human();
+  if (!me) return; // still respawning, retried next tick
   resetAt = Infinity;
   posts.clear();
-  const pool = [...SPOTS];
+  spawn ??= findSpawn(me);
+  drawMenu();
+  equip(me);
+  put(me, spawn);
+}
+
+function newRun() {
+  const bots = pawns().filter(isBot).slice(0, botCount);
+  const me = human();
+  // Wait for respawns. After 3 s, go with the bots the server let in.
+  if (!me || !bots.length || (bots.length < botCount && now() < resetAt + 3)) return;
+  if (bots.length < botCount) Console.Log(`[prefire] only ${bots.length} of ${botCount} bots joined`);
+  resetAt = Infinity;
+  posts.clear();
+  const pool = [...ROUTES[route].spots];
   for (const b of bots) {
     const spot = pool.splice(Math.floor(Math.random() * pool.length), 1)[0];
     posts.set(slot(b), spot);
     put(b, spot);
   }
-  me.SetHealth(100);
-  put(me, START);
+  equip(me);
+  put(me, ROUTES[route].start ?? spawn);
+}
+
+function goToMenu() {
+  running = false;
+  resetAt = now();
 }
 
 Instance.SetThink(() => {
-  const now = Instance.GetGameTime();
-  Instance.SetNextThink(now + 1 / 64);
-  if (now >= resetAt) newRun();
+  Instance.SetNextThink(now() + 1 / 64);
+  const action = pending;
+  pending = null;
+  action?.();
+  if (now() >= resetAt) running ? newRun() : toMenu();
+  if (spawn && !labels.every((l) => l.IsValid())) drawMenu(); // a round restart removes the text
   // Put bots back when they walk off; their aiming and shooting stay on.
   for (const b of pawns().filter(isBot)) {
-    const spot = posts.get(slot(b)) ?? PARK;
+    const spot = posts.get(slot(b)) ?? ROUTES[route].park;
     const o = b.GetAbsOrigin();
     if (Math.hypot(o.x - spot[0], o.y - spot[1]) > 8) put(b, spot);
   }
@@ -81,15 +225,21 @@ Instance.SetThink(() => {
 
 Instance.OnPlayerKill(({ player }) => {
   const c = player.GetOriginalPlayerController();
-  if (c.IsBot()) posts.delete(c.GetPlayerSlot());
-  if (!c.IsBot() || posts.size === 0) resetAt = Instance.GetGameTime() + 1;
+  if (c.IsBot() && !posts.delete(c.GetPlayerSlot())) return; // a parked or kicked bot
+  if (!c.IsBot() || posts.size === 0) resetAt = now() + 1;
 });
+
+Instance.OnPlayerChat(({ text }) => {
+  if (/^[!.]?menu$/i.test(text.trim())) goToMenu();
+});
+Console.RegisterCheatCommand("prefire_menu", goToMenu);
 
 for (const cmd of [
   "mp_warmup_end", "mp_freezetime 0", "mp_ignore_round_win_conditions 1", "mp_roundtime 60",
   "mp_respawn_on_death_t 1", "mp_respawn_on_death_ct 1", "mp_autoteambalance 0", "mp_limitteams 0",
-  "mp_humanteam ct", "bot_join_team t", "bot_quota_mode normal", `bot_quota ${BOTS}`,
+  "mp_humanteam ct", "bot_join_team t", "bot_quota_mode normal",
   "bot_difficulty 2", "bot_allow_grenades 0", "mp_death_drop_gun 0", "mp_buy_anywhere 1", "mp_buytime 9999",
   "mp_startmoney 16000", "sv_infinite_ammo 2",
-]) Instance.ServerCommand(cmd);
-Instance.SetNextThink(Instance.GetGameTime() + 2);
+]) Console.ServerCommand(cmd);
+applySettings();
+Instance.SetNextThink(now() + 2);
