@@ -1,0 +1,301 @@
+// Prefire trainer with a shootable settings menu at T spawn.
+import { Instance, Console, Entities, CSInputs, CSMoveType } from "cs_script/point_script";
+
+// Filled in from maps/*.json by build.ps1, by map name. Positions are [x, y, z, yaw].
+// `start`: where the player starts, null for T spawn. `spots`: the corners, in the order you meet them along the route.
+// `park`: out of sight of the route, killed and spare bots wait there. `menu`: the T spawn the player stands on at the menu, with open space in front.
+const MAPS = {/*MAPS*/};
+const MAP = MAPS[Instance.GetMapName().split("/").pop()];
+if (!MAP) throw new Error(`[prefire] no routes for ${Instance.GetMapName()}. Maps with routes: ${Object.keys(MAPS).join(", ")}`);
+const ROUTES = MAP.routes, spawn = MAP.menu;
+const GUNS = [
+  ["AK-47", "weapon_ak47"], ["M4A4", "weapon_m4a1"], ["M4A1-S", "weapon_m4a1_silencer"], ["AWP", "weapon_awp"],
+  ["SCOUT", "weapon_ssg08"], ["GALIL", "weapon_galilar"], ["FAMAS", "weapon_famas"], ["MP9", "weapon_mp9"],
+  ["DEAGLE", "weapon_deagle"], ["USP-S", "weapon_usp_silencer"], ["GLOCK", "weapon_glock"],
+];
+const BOTS = 10;
+const RUN_SPOTS = 30; // corners used per run, picked at random from the route's spots
+
+// ===== State =====
+let route = 0, botsShoot = true, gun = 0, infiniteAmmo = true;
+let running = false; // false = at the menu
+let resetAt = 0; // when to (re)start the run or go back to the menu
+let held = false; // is the fire button down?
+let labels = []; // the menu's text entities, one per PARTS entry
+let shown = []; // the text and color each one has now
+let self = null; // this script's own entity
+let nextAsk = 0; // when the menu text may be requested again
+const posts = new Map(); // bot slot -> its corner
+let queue = []; // corners still to be used this run, front to back
+let refills = []; // when each killed bot's replacement is due
+
+const now = () => Instance.GetGameTime();
+const pawns = () => Instance.GetAllPlayerControllers().map((c) => c.GetPlayerPawn()).filter((p) => p?.IsAlive() && p.GetPlayerController());
+const slot = (p) => p.GetPlayerController().GetPlayerSlot();
+const isBot = (p) => p.GetPlayerController().IsBot();
+const human = () => pawns().find((p) => !isBot(p));
+const put = (p, [x, y, z, yaw, pitch = 0]) =>
+  p.Teleport({ position: { x, y, z: z + 2 }, angles: { pitch, yaw, roll: 0 }, velocity: { x: 0, y: 0, z: 0 } });
+const forward = (yaw, pitch = 0) => {
+  const y = (yaw * Math.PI) / 180, p = (pitch * Math.PI) / 180;
+  return { x: Math.cos(p) * Math.cos(y), y: Math.cos(p) * Math.sin(y), z: -Math.sin(p) };
+};
+const cycle = (i, step, n) => (i + step + n) % n;
+
+function applySettings() {
+  Console.ServerCommand(`bot_dont_shoot ${botsShoot ? 0 : 1}`);
+}
+
+function equip(p) {
+  p.DestroyWeapons();
+  p.GiveNamedItem("weapon_knife");
+  if (gun < 8) p.GiveNamedItem("weapon_usp_silencer"); // a rifle, sniper or SMG comes with a sidearm
+  p.GiveNamedItem(GUNS[gun][1], true);
+  p.SetHealth(100);
+  p.SetArmor(100);
+  p.SetHasHelmet(true);
+}
+
+// Infinite ammo: keep the magazine full, so there is never a reload.
+function topUp(me) {
+  const w = me.GetActiveWeapon(), max = w?.GetData().GetMaxClipAmmo();
+  if (max > 0 && w.GetClipAmmo() < max) w.SetClipAmmo(max);
+}
+
+// Keep a bot looking at the player, even through walls.
+function stareAt(b, me) {
+  const e = b.GetEyePosition(), t = me.GetEyePosition(), x = t.x - e.x, y = t.y - e.y;
+  const yaw = (Math.atan2(y, x) * 180) / Math.PI, pitch = (-Math.atan2(t.z - 8 - e.z, Math.hypot(x, y)) * 180) / Math.PI;
+  const a = b.GetEyeAngles(), off = Math.hypot(((yaw - a.yaw + 540) % 360) - 180, pitch - a.pitch);
+  // Once it sees the player, leave its small aiming movements alone. Otherwise every bot would be an aimbot.
+  if (off > 6 || Instance.TraceLine({ start: e, end: t, ignorePlayers: true }).didHit) b.SetEyeAngles({ pitch, yaw, roll: 0 });
+}
+
+// ===== Menu: shoot a row's left arrow (or anything left of its value) for the previous value, right for the next =====
+// x is to the right and z is up, both measured from the middle of the panel.
+const DISTANCE = 130, BAR_HALF = 78, VALUE_X = 36, ARROW = 35;
+const yesNo = (v) => (v ? "YES" : "NO");
+const ROWS = [
+  { z: 22, label: "ROUTE", value: () => ROUTES[route].name, hit: (s) => (route = cycle(route, s, ROUTES.length)) },
+  { z: 6, label: "BOTS SHOOT", value: () => yesNo(botsShoot), hit: () => (botsShoot = !botsShoot) },
+  { z: -10, label: "GUN", value: () => GUNS[gun][0], hit: (s) => (gun = cycle(gun, s, GUNS.length)) },
+  { z: -26, label: "INFINITE AMMO", value: () => yesNo(infiniteAmmo), hit: () => (infiniteAmmo = !infiniteAmmo) },
+  { z: -42, hit: () => (running = true) }, // START
+];
+const START = ROWS.at(-1);
+const WHITE = [255, 255, 255], GREY = [150, 160, 175], DIM = [95, 104, 118], GOLD = [255, 190, 40], GREEN = [110, 225, 120], RED = [255, 105, 95];
+const blocks = (n) => () => "\u2588".repeat(n); // solid rectangles are drawn with block characters
+
+// Everything on the panel. `kind` picks the text style in prefire_menu.cfg; `aim` is what the player is aiming at.
+const PARTS = [
+  ...[-13, 13].map((x) => ({ kind: "back", x, z: 1, depth: 2, text: blocks(2), color: () => [13, 15, 20] })),
+  { kind: "title", x: -BAR_HALF, z: 43, text: () => MAP.title, color: () => WHITE },
+  { kind: "sub", x: BAR_HALF, z: 41.5, text: () => "PREFIRE TRAINER", color: () => GOLD },
+  { kind: "line", x: 0, z: 37, text: () => "\u2581".repeat(27), color: () => GOLD },
+  ...ROWS.filter((r) => r.label).flatMap((r) => [
+    { kind: "bar", x: 0, z: r.z, depth: 1, text: blocks(24), color: (aim) => (aim?.row === r ? [58, 66, 82] : [31, 35, 44]) },
+    { kind: "label", x: -BAR_HALF + 6, z: r.z, text: () => r.label, color: (aim) => (aim?.row === r ? WHITE : GREY) },
+    { kind: "value", x: VALUE_X, z: r.z, text: r.value, color: () => ({ YES: GREEN, NO: RED })[r.value()] ?? WHITE },
+    ...[-1, 1].map((side) => (
+      { kind: "arrow", x: VALUE_X + side * ARROW, z: r.z, text: () => (side < 0 ? "\u2039" : "\u203a"), color: (aim) => (aim?.row === r && aim.side === side ? GOLD : DIM) }
+    )),
+  ]),
+  { kind: "startbar", x: 0, z: START.z, depth: 1, text: blocks(17), color: (aim) => (aim?.row === START ? [60, 190, 90] : [34, 132, 62]) },
+  { kind: "start", x: 0, z: START.z, text: () => "START", color: () => WHITE },
+  { kind: "hint", x: 0, z: -54, text: () => 'Shoot a row to change it.  Type "menu" in chat to come back here.', color: () => DIM },
+];
+
+function panelCentre() {
+  const f = forward(spawn[3]);
+  return { x: spawn[0] + f.x * DISTANCE, y: spawn[1] + f.y * DISTANCE, z: spawn[2] + 91 };
+}
+
+// CS2 won't let a script spawn text, so prefire_menu.cfg creates it and the script places it and fills it in.
+const menuReady = () => labels.length > 0 && labels.every((l) => l?.IsValid());
+function drawMenu() {
+  const byKind = {};
+  labels = PARTS.map(({ kind }) => (byKind[kind] ??= Entities.FindByName(`prefire_${kind}`)).shift());
+  if (!menuReady()) { // not created yet, or removed by a round restart: ask the player's console to create it
+    const me = human();
+    if (!me || now() < nextAsk) return;
+    nextAsk = now() + 5;
+    Console.Log("[prefire] menu text is missing. If it doesn't appear, enter: exec prefire_menu");
+    Console.ClientCommand(slot(me), "exec prefire_menu");
+    return;
+  }
+  shown = [];
+  const c = panelCentre(), f = forward(spawn[3]), right = forward(spawn[3] - 90), angles = { pitch: 0, yaw: spawn[3] - 90, roll: 90 };
+  PARTS.forEach(({ x, z, depth = 0 }, i) =>
+    labels[i].Teleport({ position: { x: c.x + right.x * x + f.x * depth, y: c.y + right.y * x + f.y * depth, z: c.z + z }, angles }));
+  updateMenu(null);
+}
+
+// Send only the texts and colors that changed.
+function updateMenu(aim) {
+  PARTS.forEach((part, i) => {
+    const text = part.text(), [r, g, b] = part.color(aim), old = shown[i] ?? {};
+    if (old.text !== text) labels[i].FireInput({ input: "SetMessage", value: text });
+    if (old.r !== r || old.g !== g || old.b !== b) labels[i].FireInput({ input: "SetTextColor", value: { r, g, b, a: 255 } });
+    shown[i] = { text, r, g, b };
+  });
+}
+
+// Which row is the player aiming at, and on which side of its value? Pure geometry, the text itself can't be hit.
+function aimedRow(p) {
+  const e = p.GetEyePosition(), a = p.GetEyeAngles(), d = forward(a.yaw, a.pitch);
+  const n = forward(spawn[3]), right = forward(spawn[3] - 90), c = panelCentre();
+  const facing = d.x * n.x + d.y * n.y;
+  const t = ((c.x - e.x) * n.x + (c.y - e.y) * n.y) / facing;
+  if (facing <= 0 || t <= 0 || t > 400) return null;
+  const across = (e.x + d.x * t - c.x) * right.x + (e.y + d.y * t - c.y) * right.y;
+  const up = e.z + d.z * t - c.z;
+  const row = ROWS.find((r) => Math.abs(up - r.z) < 8);
+  return !row || Math.abs(across) > BAR_HALF ? null : { row, side: across < VALUE_X ? -1 : 1 };
+}
+
+// Reads the fire button rather than gunshots, because guns don't fire during the countdown at the start of a match.
+function menuInput(me, aimed) {
+  const pressed = me.IsInputPressed(CSInputs.ATTACK), clicked = pressed && !held;
+  held = pressed;
+  if (!clicked || !aimed) return;
+  aimed.row.hit(aimed.side);
+  applySettings();
+  updateMenu(aimed);
+  if (running) {
+    resetAt = now();
+    newRun();
+  } else equip(me);
+}
+
+// ===== Runs =====
+// Move CT bots to T, and bring everyone who is dead back now instead of waiting for the game to do it.
+// Don't kick bots instead: CS2 doesn't free their slots, and after about 19 bots no more can join.
+function reviveAll() {
+  for (const c of Instance.GetAllPlayerControllers()) {
+    if (c.IsBot() && c.GetTeamNumber() === 3) c.JoinTeam(2);
+    const p = c.GetPlayerPawn();
+    if (p && c.GetTeamNumber() > 1 && !p.IsAlive()) p.Reset();
+  }
+}
+
+function toMenu() {
+  reviveAll();
+  const me = human();
+  if (!me) return; // still respawning, retried next tick
+  resetAt = Infinity;
+  posts.clear();
+  queue = [];
+  refills = [];
+  drawMenu();
+  equip(me);
+  put(me, [...spawn, -10]); // looking at the panel
+}
+
+function newRun() {
+  reviveAll();
+  const bots = pawns().filter(isBot).slice(0, BOTS);
+  const me = human();
+  // Normally everyone is ready at once. If not, wait up to 3 s, then go with the bots that are.
+  if (!me || !bots.length || (bots.length < BOTS && now() < resetAt + 3)) return;
+  if (bots.length < BOTS) Console.Log(`[prefire] only ${bots.length} of ${BOTS} bots are alive`);
+  resetAt = Infinity;
+  posts.clear();
+  refills = [];
+  queue = [...ROUTES[route].spots];
+  while (queue.length > RUN_SPOTS) queue.splice(Math.floor(Math.random() * queue.length), 1);
+  for (const b of bots) posts.set(slot(b), queue.shift()); // the think function moves it there
+  equip(me);
+  put(me, ROUTES[route].start ?? spawn);
+}
+
+// Would the player see a bot appear here?
+function inView(me, [x, y, z]) {
+  const e = me.GetEyePosition(), a = me.GetEyeAngles(), d = forward(a.yaw, a.pitch);
+  const v = { x: x - e.x, y: y - e.y, z: z + 50 - e.z }, dist = Math.hypot(v.x, v.y, v.z);
+  if (dist < 250) return true;
+  if ((v.x * d.x + v.y * d.y + v.z * d.z) / dist < 0.5) return false; // more than 60 degrees off the crosshair
+  return !Instance.TraceLine({ start: e, end: { x, y, z: z + 60 }, ignorePlayers: true }).didHit;
+}
+
+// A killed bot comes back at the next corner further along the route.
+function refill(me) {
+  if (!queue.length) refills = [];
+  if (!refills.length || now() < refills[0]) return;
+  const order = (spot) => ROUTES[route].spots.indexOf(spot);
+  // Skipped corners that are now behind every living bot have been passed: don't spawn anyone at your back.
+  const front = Math.min(...[...posts.values()].map(order));
+  if (posts.size) queue = queue.filter((s) => order(s) > front);
+  let i = queue.findIndex((s) => !inView(me, s));
+  if (i < 0 && !posts.size && now() > refills[0] + 2) i = 0; // nobody left and every corner is in view
+  const c = Instance.GetAllPlayerControllers().find((c) => c.IsBot() && c.GetPlayerPawn() && !posts.has(c.GetPlayerSlot()));
+  if (i < 0 || !c) return endIfCleared();
+  if (!c.GetPlayerPawn().IsAlive()) c.GetPlayerPawn().Reset();
+  posts.set(c.GetPlayerSlot(), queue.splice(i, 1)[0]);
+  refills.shift();
+}
+
+function endIfCleared() {
+  if (!posts.size && !queue.length && resetAt === Infinity) resetAt = now() + 1;
+}
+
+function goToMenu() {
+  running = false;
+  resetAt = now();
+}
+
+Instance.SetThink(() => {
+  // "exec prefire" removes the old copy of this script before starting a new one. If this is the old copy, stop.
+  self ??= Entities.FindByName("prefire_script")[0];
+  if (self && !self.IsValid()) return;
+  Instance.SetNextThink(now() + 1 / 64);
+  if (now() >= resetAt) running ? newRun() : toMenu();
+  if (!menuReady()) drawMenu();
+  const me = human();
+  if (!running && me && menuReady()) {
+    const aimed = aimedRow(me);
+    updateMenu(aimed);
+    menuInput(me, aimed);
+  }
+  if (running && me) refill(me);
+  if (infiniteAmmo && me) topUp(me);
+  // Lock bots in place once they have landed. They can still turn and shoot.
+  for (const b of pawns().filter(isBot)) {
+    const spot = posts.get(slot(b)) ?? ROUTES[route].park;
+    if (me && posts.has(slot(b))) stareAt(b, me);
+    const o = b.GetAbsOrigin();
+    if (Math.hypot(o.x - spot[0], o.y - spot[1]) > 8) {
+      b.SetMoveType(CSMoveType.WALK); // so it can drop to the ground
+      put(b, spot);
+    } else if (b.GetMoveType() !== CSMoveType.NONE && b.GetGroundEntity()) {
+      b.SetMoveType(CSMoveType.NONE);
+      b.Teleport({ velocity: { x: 0, y: 0, z: 0 } });
+    }
+  }
+});
+
+Instance.OnPlayerKill(({ player }) => {
+  const c = player.GetOriginalPlayerController();
+  if (c.IsBot() && !posts.delete(c.GetPlayerSlot())) return; // a parked or kicked bot
+  if (!c.IsBot()) resetAt = now() + 1;
+  else {
+    refills.push(now() + 0.5);
+    endIfCleared();
+  }
+});
+
+Instance.OnPlayerChat(({ text }) => {
+  if (/^[!.]?menu$/i.test(text.trim())) goToMenu();
+});
+Console.RegisterCheatCommand("prefire_menu", goToMenu);
+
+for (const cmd of [
+  // Ending warmup would restart the round and remove the menu, so if there is one, stay in it.
+  "mp_warmup_pausetimer 1", "mp_respawn_immunitytime 0", "mp_freezetime 0", "mp_ignore_round_win_conditions 1", "mp_roundtime 60",
+  "mp_respawn_on_death_t 1", "mp_respawn_on_death_ct 1", "mp_autoteambalance 0", "mp_limitteams 0",
+  "mp_humanteam ct", "bot_join_team t", "bot_quota_mode normal",
+  `bot_quota ${BOTS}`,
+  "bot_difficulty 2", "bot_allow_grenades 0", "mp_death_drop_gun 0", "mp_buy_anywhere 1", "mp_buytime 9999",
+  "mp_startmoney 16000",
+]) Console.ServerCommand(cmd);
+applySettings();
+Instance.SetNextThink(now() + 2);

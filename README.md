@@ -2,15 +2,29 @@
 
 Practice prefiring common angles in Counter-Strike 2, on the official maps.
 
-You pick a route, bots spawn in random corners along it, and you clear them. When you die or kill them all, the run restarts with new corners. Repeat until the prefires feel natural.
+You pick a route and clear it corner by corner. Each run uses 30 random corners out of the 42 to 52 on that route. Ten bots start in the front ones, and each one you kill comes back further along the route until you reach the end. When you die or clear all 30, a new run starts with new corners. Repeat until the prefires feel natural.
+
+![Firing at a bot by the pharmacy on Long](images/action.jpg)
+
+![The settings menu at T spawn](images/menu.jpg)
 
 It is a script that runs on top of the normal map, so there is no custom map to download. It is for offline matches only, because it needs `sv_cheats 1`.
 
 ## Maps
 
-| Map | Routes | Status |
-|---|---|---|
-| Dust 2 | Long to A, Cat to A, Tunnels to B | In progress: the menu and the Cat and Tunnels routes still need testing in game |
+| Map | Routes |
+|---|---|
+| Dust 2 | Long to A, Cat to A, Tunnels to B |
+| Mirage | A ramp, Palace to A, Apartments to B, Mid to B |
+| Inferno | Banana to B, Mid to A long, Mid to A short, Apartments to A |
+| Nuke | Hut to A, Radio to ramp, Ramp to B, Secret to B |
+| Ancient | Main to A, Mid to A, Ramp to B |
+| Anubis | Main to A, Main to B, Mid to A, Mid to B, Water to B |
+| Overpass | Long to A, Short to A, Long to B, Short to B |
+| Train | Main to A, Ivy to A, Ladder to A |
+| Vertigo | Ramp to A, Short to A, Ramp to B |
+
+Every corner was checked on a local CS2 server: a bot fits there, and on every map but Dust 2 it was confirmed to be visible from the route. The new maps still need to be played through by a person, so some corners may turn out to be unrealistic.
 
 ## Install
 
@@ -20,7 +34,7 @@ You need Windows, CS2, and the free CS2 Workshop Tools.
 2. From this folder, run:
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File dust2\build.ps1
+   powershell -ExecutionPolicy Bypass -File build.ps1
    ```
 
    If CS2 is not in `D:\SteamLibrary`, add `-Cs2 "<path to Counter-Strike Global Offensive>"`.
@@ -28,27 +42,26 @@ You need Windows, CS2, and the free CS2 Workshop Tools.
 
 ## Play
 
-1. Start an offline Dust 2 match with bots.
+1. Start an offline match with bots on one of the maps above and join the CT side.
 2. Open the console and enter:
 
    ```
-   sv_cheats 1
-   ent_create point_script {"cs_script" "cfg/prefire.vjs"}
+   exec prefire
    ```
 
-   Enter the second line only once each time you load the map. Running it twice starts two copies.
-3. You are moved to T spawn, in front of the menu. Shoot the rows to change settings, then shoot **START**.
+   Enter it again at any time to restart the trainer from the beginning.
+3. CT bots are moved to the T side, and you are moved to T spawn, in front of the menu. Shoot the rows to change settings, then shoot **START**.
 
 ### Menu
 
-Shoot the left half of a row for the previous value, or the right half for the next.
+Shoot a row's right arrow for the next value, or its left arrow (or label) for the previous one. The row and arrow you are aiming at light up.
 
 | Row | Options |
 |---|---|
-| Route | Long > A, Cat > A, Tunnels > B |
-| Bots | 1 to 10 (if the game lets fewer join, the run starts with those) |
+| Route | The routes of the map you are on |
 | Bots shoot | Yes, No |
 | Gun | AK-47, M4A4, M4A1-S, AWP, Scout, Galil, FAMAS, MP9, Deagle, USP-S, Glock |
+| Infinite ammo | Yes (you never reload), No |
 
 To return to the menu during a run, type `menu` in chat, or bind a key to it:
 
@@ -56,38 +69,23 @@ To return to the menu during a run, type `menu` in chat, or bind a key to it:
 bind m prefire_menu
 ```
 
-## Planned maps
-
-Nothing here is started. OpenPrefirePrac already has corner positions for all of these routes, though some may be out of date with the current maps.
-
-| Map | Possible routes |
-|---|---|
-| Mirage | A ramp, Palace, B apartments, Mid to B |
-| Inferno | Banana to B, Mid to A long, Mid to A short, A apartments |
-| Nuke | Hut to A, Radio to Ramp, Ramp to B, Secret to B |
-| Ancient | A main, Mid to A, Ramp to B |
-| Anubis | A main, B main, Mid to A, Mid to B, Water to B |
-| Overpass | A long, A short, B long, B short |
-| Train | A main, Ivy to A, Ladder to A |
-| Vertigo | A ramp, A short, B ramp |
-
-Before adding a second map:
-
-- Move the menu and run logic out of `dust2/` so every map shares it.
-- Give each map its own installed file name. Every build currently installs as `prefire`, so a second map would overwrite the first.
-
 ## Development
 
 | File | Purpose |
 |---|---|
-| `dust2/prefire.vjs` | The trainer. Routes, corners and guns are at the top. |
-| `dust2/build.ps1` | Compiles the script and installs it into CS2. |
-| `dust2/check.mjs` | Tests the menu and run logic against a simulated game. Needs Node.js. |
+| `prefire.vjs` | The trainer: menu, run logic and guns. |
+| `maps/*.json` | One file per map: its routes, start positions and corners. |
+| `prefire.cfg` | Starts the trainer. |
+| `prefire_menu.cfg` | Creates the menu's text and background. CS2 does not let the script do this itself. |
+| `build.ps1` | Puts the routes into the script, compiles it and installs it into CS2. |
+| `check.mjs` | Checks the route files and tests the menu and run logic against a simulated game. Needs Node.js. |
 
-After a change, run `node dust2/check.mjs`, build again, and restart CS2.
+After a change, run `node check.mjs`, build again, and restart CS2.
 
-To add a corner, stand in it, enter `getpos` in the console, and add `[x, y, z, yaw]` to the route's `spots`. Subtract 64 from the height, because `getpos` reports eye level. Yaw is the second of the three angles.
+Every map shares the same menu and run logic. To add a map, create `maps/<map name>.json` in the same form as `maps/de_dust2.json`.
+
+To add a corner, stand in it, enter `getpos` in the console, and add `[x, y, z, yaw]` to the route's `spots` in `maps/`, which are listed in the order you meet them. Subtract 64 from the height, because `getpos` reports eye level. Yaw is the second of the three angles.
 
 ## Credits
 
-Start and corner positions come from [OpenPrefirePrac](https://github.com/lengran/OpenPrefirePrac) by lengran, under the MIT license. See `dust2/OpenPrefirePrac-LICENSE.txt`.
+Most start positions and many of the corners come from [OpenPrefirePrac](https://github.com/lengran/OpenPrefirePrac) by lengran, under the MIT license. See `OpenPrefirePrac-LICENSE.txt`.
